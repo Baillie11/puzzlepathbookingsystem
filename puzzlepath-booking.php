@@ -753,6 +753,7 @@ function puzzlepath_register_admin_menus() {
     
     add_menu_page('PuzzlePath Bookings', 'PuzzlePath', 'manage_options', 'puzzlepath-booking', 'puzzlepath_quests_page', $puzzle_svg, 20);
     add_submenu_page('puzzlepath-booking', 'Bookings', 'Bookings', 'manage_options', 'puzzlepath-bookings', 'puzzlepath_bookings_page');
+    add_submenu_page('puzzlepath-booking','Quest Progress','Quest Progress','manage_options','puzzlepath-quest-progress','puzzlepath_quest_progress_page');
     add_submenu_page('puzzlepath-booking', 'Quests', 'Quests', 'manage_options', 'puzzlepath-quests', 'puzzlepath_quests_page');
     add_submenu_page('puzzlepath-booking', 'Coupons', 'Coupons', 'manage_options', 'puzzlepath-coupons', 'puzzlepath_coupons_page');
     add_submenu_page('puzzlepath-booking', 'Quest Import', 'Quest Import', 'edit_posts', 'puzzlepath-quest-import', 'puzzlepath_quest_import_page');
@@ -765,7 +766,8 @@ function puzzlepath_register_admin_menus() {
     }
     remove_submenu_page('puzzlepath-booking', 'puzzlepath-booking');
 }
-add_action('admin_menu', 'puzzlepath_register_admin_menus');
+// Register the parent before submenu hooks in the included modules.
+add_action('admin_menu', 'puzzlepath_register_admin_menus', 9);
 
 /**
  * Display the Audit Log admin page
@@ -1276,6 +1278,14 @@ function puzzlepath_enqueue_scripts() {
     global $post;
     
     // Check multiple conditions for when to load scripts
+    // Capture QR vouchers on the home page before the visitor chooses a quest.
+    wp_enqueue_script(
+        'puzzlepath-discount-link',
+        plugin_dir_url(__FILE__) . 'js/discount-link.js',
+        array(),
+        filemtime(plugin_dir_path(__FILE__) . 'js/discount-link.js'),
+        false
+    );
     $should_load_scripts = false;
     
     // Condition 1: Post content contains booking shortcodes
@@ -1313,7 +1323,7 @@ function puzzlepath_enqueue_scripts() {
         wp_enqueue_script(
             'puzzlepath-booking-form',
             plugin_dir_url(__FILE__) . 'js/booking-form.js',
-            array('jquery'),
+            array('jquery', 'puzzlepath-discount-link'),
             filemtime(plugin_dir_path(__FILE__) . 'js/booking-form.js'), // Refresh booking script after updates
             true
         );
@@ -2985,7 +2995,9 @@ add_action('admin_post_puzzlepath_save_event', 'puzzlepath_handle_event_save');
 
 
 // Include test bookings admin functionality
-require_once plugin_dir_path(__FILE__) . 'admin-test-bookings.php';
+if (!(defined('WP_CLI') && WP_CLI)) {
+    require_once plugin_dir_path(__FILE__) . 'admin-test-bookings.php';
+}
 
 // ========================= QUEST IMPORT SYSTEM =========================
 
@@ -3674,6 +3686,8 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
                 if ($coupon) {
                     $total_price = $total_price - ($total_price * ($coupon->discount_percent / 100));
                     $coupon_id = $coupon->id;
+                } else {
+                    return new WP_Error('invalid_coupon', 'Your voucher is invalid, expired or fully used. Please remove it or enter another code before booking.', array('status' => 400));
                 }
             }
 
@@ -3831,6 +3845,17 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
                 $template
             );
             
+            if (defined('PP_CUSTOMER_PORTAL_ENABLED') && PP_CUSTOMER_PORTAL_ENABLED) {
+                $portal_url = defined('PP_CUSTOMER_PORTAL_URL')
+                    ? PP_CUSTOMER_PORTAL_URL
+                    : 'https://app.puzzlepath.com.au/dashboard.php?portal=1';
+                $team_link = '<p><a href="' . esc_url($portal_url, ['https']) . '">Register your team in the Dashboard</a><br>Sign in with your booking email to add up to four more players.</p>';
+                $body_end = strripos($html_message, '</body>');
+                $html_message = $body_end === false
+                    ? $html_message . $team_link
+                    : substr_replace($html_message, $team_link, $body_end, 0);
+            }
+
             // Create a unique filter name to avoid conflicts
             $filter_name = 'puzzlepath_mail_content_type_' . uniqid();
             
@@ -6409,328 +6434,7 @@ function puzzlepath_get_quest_clues_ajax() {
     }
     </style>
     
-    <script>
-    // Ensure jQuery UI sortable is loaded
-    if (typeof jQuery.ui === 'undefined' || typeof jQuery.ui.sortable === 'undefined') {
-        // Load jQuery UI from CDN if not available
-        var jqueryUIScript = document.createElement('script');
-        jqueryUIScript.src = 'https://code.jquery.com/ui/1.12.1/jquery-ui.min.js';
-        jqueryUIScript.onload = function() {
-            initializeSortableClues();
-        };
-        document.head.appendChild(jqueryUIScript);
-        
-        // Load jQuery UI CSS
-        var jqueryUICSS = document.createElement('link');
-        jqueryUICSS.rel = 'stylesheet';
-        jqueryUICSS.href = 'https://code.jquery.com/ui/1.12.1/themes/ui-lightness/jquery-ui.css';
-        document.head.appendChild(jqueryUICSS);
-    } else {
-        // jQuery UI is already loaded
-        jQuery(document).ready(function($) {
-            initializeSortableClues();
-        });
-    }
-    
-    function initializeSortableClues() {
-        if (jQuery('#sortable-clues-list').length === 0) return;
-        
-        jQuery('#sortable-clues-list').sortable({
-            items: '.clue-item',
-            handle: '.drag-handle',
-            placeholder: 'ui-sortable-placeholder',
-            forcePlaceholderSize: true,
-            tolerance: 'pointer',
-            start: function(event, ui) {
-                // Add visual feedback when starting drag
-                jQuery('.clues-list').addClass('sorting');
-                showSaveOrderNotice();
-            },
-            stop: function(event, ui) {
-                // Remove visual feedback when stopping drag
-                jQuery('.clues-list').removeClass('sorting');
-                
-                // Get new order of clue IDs
-                var clueIds = [];
-                jQuery('#sortable-clues-list .clue-item').each(function() {
-                    clueIds.push(jQuery(this).data('clue-id'));
-                });
-                
-                // Send AJAX request to save new order
-                saveClueOrder(clueIds);
-            }
-        }).disableSelection();
-    }
-    
-    function showSaveOrderNotice() {
-        if (jQuery('.save-order-notice').length === 0) {
-            var notice = '<div class="save-order-notice">📝 Drag clues to reorder them. Changes will be saved automatically.</div>';
-            jQuery('#sortable-clues-list').before(notice);
-        }
-        jQuery('.save-order-notice').slideDown();
-    }
-    
-    function saveClueOrder(clueIds) {
-        // Show saving indicator
-        var notice = jQuery('.save-order-notice');
-        notice.html('💾 Saving new clue order...').css('background', '#fff3cd');
-        
-        jQuery.post('<?php echo admin_url('admin-ajax.php'); ?>', {
-            action: 'reorder_clues',
-            clue_ids: clueIds,
-            nonce: '<?php echo wp_create_nonce('reorder_clues_nonce'); ?>'
-        }, function(response) {
-            if (response.success) {
-                // Update clue numbers in the UI
-                updateClueNumbers();
-                notice.html('✅ Clue order saved successfully!').css('background', '#d1edcc');
-                setTimeout(function() {
-                    notice.slideUp();
-                }, 2000);
-            } else {
-                notice.html('❌ Error saving order: ' + response.data).css('background', '#f8d7da');
-            }
-        }).fail(function() {
-            notice.html('❌ Network error - please try again').css('background', '#f8d7da');
-        });
-    }
-    
-    function updateClueNumbers() {
-        jQuery('#sortable-clues-list .clue-item').each(function(index) {
-            var newNumber = index + 1;
-            jQuery(this).find('h4').html(function(i, html) {
-                return html.replace(/Clue #\d+/, 'Clue #' + newNumber);
-            });
-        });
-    }
-    
-    function addNewClue(huntCode) {
-        alert('Add New Clue functionality coming soon for hunt: ' + huntCode);
-    }
-    
-    function editClue(clueId) {
-        document.getElementById('edit-clue-modal').style.display = 'block';
-        document.getElementById('edit-clue-content').innerHTML = 'Loading...';
-        
-        jQuery.post('<?php echo admin_url('admin-ajax.php'); ?>', {
-            action: 'get_clue',
-            clue_id: clueId,
-            nonce: '<?php echo wp_create_nonce('edit_clue_nonce'); ?>'
-        }, function(response) {
-            if (response.success) {
-                showEditClueForm(response.data);
-            } else {
-                document.getElementById('edit-clue-content').innerHTML = 'Error loading clue: ' + (response.data || 'Unknown error');
-            }
-        }).fail(function(xhr, status, error) {
-            document.getElementById('edit-clue-content').innerHTML = 'AJAX Error: ' + error;
-        });
-    }
-    
-    function toggleClueStatus(clueId, newStatus) {
-        if (confirm('Are you sure you want to ' + (newStatus === 'true' ? 'activate' : 'deactivate') + ' this clue?')) {
-            alert('Toggle clue status functionality coming soon');
-        }
-    }
-    
-    function deleteClue(clueId) {
-        if (confirm('Are you sure you want to delete this clue? This action cannot be undone.')) {
-            alert('Delete clue functionality coming soon');
-        }
-    }
-    
-    function closeEditClue() {
-        document.getElementById('edit-clue-modal').style.display = 'none';
-    }
-    
-    function showEditClueForm(clue) {
-        var formHtml = `
-            <h2 style="margin: 0 0 20px 0; padding-right: 40px;">Edit Clue #${clue.clue_order}</h2>
-            
-            <form id="edit-clue-form">
-                <input type="hidden" id="edit-clue-id" value="${clue.id}">
-                <input type="hidden" id="edit-hunt-id" value="${clue.hunt_id}">
-                
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px;">
-                    <div>
-                        <label for="edit-clue-order"><strong>Clue Order:</strong></label>
-                        <input type="number" id="edit-clue-order" value="${clue.clue_order}" min="1" style="width: 100%; padding: 5px; margin-top: 5px;" required>
-                    </div>
-                    
-                    <div>
-                        <label for="edit-clue-title"><strong>Title:</strong></label>
-                        <input type="text" id="edit-clue-title" value="${clue.title || ''}" style="width: 100%; padding: 5px; margin-top: 5px;">
-                    </div>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label for="edit-clue-text"><strong>Clue Text:</strong></label>
-                    <textarea id="edit-clue-text" style="width: 100%; height: 100px; padding: 5px; margin-top: 5px; resize: vertical;" required>${clue.clue_text || ''}</textarea>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label for="edit-task-description"><strong>Task Description:</strong></label>
-                    <textarea id="edit-task-description" style="width: 100%; height: 80px; padding: 5px; margin-top: 5px; resize: vertical;">${clue.task_description || ''}</textarea>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label for="edit-hint-text"><strong>Hint Text:</strong></label>
-                    <textarea id="edit-hint-text" style="width: 100%; height: 60px; padding: 5px; margin-top: 5px; resize: vertical;">${clue.hint_text || ''}</textarea>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label for="edit-answer"><strong>Answer:</strong></label>
-                    <input type="text" id="edit-answer" value="${clue.answer || ''}" style="width: 100%; padding: 5px; margin-top: 5px;" required>
-                </div>
-                
-                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 15px; margin-bottom: 15px;">
-                    <div>
-                        <label for="edit-latitude"><strong>Latitude:</strong></label>
-                        <input type="number" id="edit-latitude" value="${clue.latitude || ''}" step="any" style="width: 100%; padding: 5px; margin-top: 5px;" placeholder="e.g. -27.4698">
-                    </div>
-                    
-                    <div>
-                        <label for="edit-longitude"><strong>Longitude:</strong></label>
-                        <input type="number" id="edit-longitude" value="${clue.longitude || ''}" step="any" style="width: 100%; padding: 5px; margin-top: 5px;" placeholder="e.g. 153.0251">
-                    </div>
-                    
-                    <div>
-                        <label for="edit-geofence-radius"><strong>Geofence Radius (m):</strong></label>
-                        <input type="number" id="edit-geofence-radius" value="${clue.geofence_radius || ''}" min="1" style="width: 100%; padding: 5px; margin-top: 5px;" placeholder="e.g. 50">
-                    </div>
-                </div>
-                
-                <div style="margin-bottom: 15px;">
-                    <label for="edit-image-url"><strong>Image URL:</strong></label>
-                    <input type="url" id="edit-image-url" value="${clue.image_url || ''}" style="width: 100%; padding: 5px; margin-top: 5px;" placeholder="https://example.com/image.jpg">
-                </div>
-                
-                <div style="margin-bottom: 20px;">
-                    <label style="display: flex; align-items: center; font-weight: bold;">
-                        <input type="checkbox" id="edit-is-active" ${clue.is_active ? 'checked' : ''} style="margin-right: 8px;">
-                        Clue is Active
-                    </label>
-                </div>
-                
-                <div style="padding: 15px 0; border-top: 1px solid #ddd; text-align: right;">
-                    <button type="button" class="button" onclick="closeEditClue()" style="margin-right: 10px;">Cancel</button>
-                    <button type="button" class="button button-primary" id="save-clue-btn" onclick="saveClueChanges()">Save Changes</button>
-                </div>
-            </form>
-        `;
-        
-        document.getElementById('edit-clue-content').innerHTML = formHtml;
-    }
-    
-    function saveClueChanges() {
-        // Basic validation
-        var clueOrder = document.getElementById('edit-clue-order').value;
-        var clueText = document.getElementById('edit-clue-text').value.trim();
-        var answer = document.getElementById('edit-answer').value.trim();
-        var latitude = document.getElementById('edit-latitude').value;
-        var longitude = document.getElementById('edit-longitude').value;
-        
-        if (!clueOrder || clueOrder < 1) {
-            alert('Please enter a valid clue order (1 or greater)');
-            return;
-        }
-        
-        if (!clueText) {
-            alert('Clue text is required');
-            document.getElementById('edit-clue-text').focus();
-            return;
-        }
-        
-        if (!answer) {
-            alert('Answer is required');
-            document.getElementById('edit-answer').focus();
-            return;
-        }
-        
-        // Validate coordinates if provided
-        if (latitude && (latitude < -90 || latitude > 90)) {
-            alert('Latitude must be between -90 and 90 degrees');
-            document.getElementById('edit-latitude').focus();
-            return;
-        }
-        
-        if (longitude && (longitude < -180 || longitude > 180)) {
-            alert('Longitude must be between -180 and 180 degrees');
-            document.getElementById('edit-longitude').focus();
-            return;
-        }
-        
-        var saveBtn = document.getElementById('save-clue-btn');
-        saveBtn.disabled = true;
-        saveBtn.textContent = 'Saving...';
-        
-        var formData = {
-            action: 'save_clue',
-            clue_id: document.getElementById('edit-clue-id').value,
-            clue_order: document.getElementById('edit-clue-order').value,
-            title: document.getElementById('edit-clue-title').value,
-            clue_text: document.getElementById('edit-clue-text').value,
-            task_description: document.getElementById('edit-task-description').value,
-            hint_text: document.getElementById('edit-hint-text').value,
-            answer: document.getElementById('edit-answer').value,
-            latitude: document.getElementById('edit-latitude').value,
-            longitude: document.getElementById('edit-longitude').value,
-            geofence_radius: document.getElementById('edit-geofence-radius').value,
-            image_url: document.getElementById('edit-image-url').value,
-            is_active: document.getElementById('edit-is-active').checked ? 1 : 0,
-            nonce: '<?php echo wp_create_nonce('save_clue_nonce'); ?>'
-        };
-        
-        jQuery.post('<?php echo admin_url('admin-ajax.php'); ?>', formData, function(response) {
-            if (response.success) {
-                alert('Clue updated successfully!');
-                closeEditClue();
-                // Refresh the clues list by reloading the current quest clues
-                refreshCluesList();
-            } else {
-                alert('Error updating clue: ' + response.data);
-                saveBtn.disabled = false;
-                saveBtn.textContent = 'Save Changes';
-            }
-        }).fail(function() {
-            alert('Network error occurred while saving clue.');
-            saveBtn.disabled = false;
-            saveBtn.textContent = 'Save Changes';
-        });
-    }
-    
-    function refreshCluesList() {
-        var currentModal = document.getElementById('manage-clues-modal');
-        if (currentModal && currentModal.style.display === 'block') {
-            // Get the current quest ID from the page content
-            var questContent = document.getElementById('manage-clues-content').innerHTML;
-            var questIdMatch = questContent.match(/manageClues\((\d+)\)/);
-            
-            if (questIdMatch) {
-                var questId = questIdMatch[1];
-                // Reload the clues for this quest
-                document.getElementById('manage-clues-content').innerHTML = 'Loading...';
-                
-                jQuery.post('<?php echo admin_url('admin-ajax.php'); ?>', {
-                    action: 'get_quest_clues',
-                    quest_id: questId,
-                    nonce: '<?php echo wp_create_nonce('quest_clues_nonce'); ?>'
-                }, function(response) {
-                    if (response.success) {
-                        document.getElementById('manage-clues-content').innerHTML = response.data;
-                    } else {
-                        document.getElementById('manage-clues-content').innerHTML = 'Error refreshing clues: ' + (response.data || 'Unknown error');
-                    }
-                }).fail(function(xhr, status, error) {
-                    document.getElementById('manage-clues-content').innerHTML = 'AJAX Error: ' + error;
-                });
-            } else {
-                // Fallback to page reload if we can't determine the quest ID
-                location.reload();
-            }
-        }
-    }
-    </script>
+
     <?php
     
     $content = ob_get_clean();
@@ -6821,7 +6525,7 @@ function puzzlepath_save_clue_ajax() {
     
     // Add new fields if they exist in the table structure
     if (isset($_POST['required_answer'])) {
-        $data['required_answer'] = sanitize_text_field($_POST['required_answer']);
+        $data['required_answer'] = sanitize_text_field(wp_unslash($_POST['required_answer']));
     }
     if (isset($_POST['input_type'])) {
         $data['input_type'] = sanitize_text_field($_POST['input_type']);
@@ -7481,6 +7185,119 @@ function puzzlepath_quests_page() {
         });
     }
     
+    function ensureClueSorting() {
+    // Ensure jQuery UI sortable is loaded
+    if (typeof jQuery.ui === 'undefined' || typeof jQuery.ui.sortable === 'undefined') {
+        // Load jQuery UI from CDN if not available
+        var jqueryUIScript = document.createElement('script');
+        jqueryUIScript.src = 'https://code.jquery.com/ui/1.12.1/jquery-ui.min.js';
+        jqueryUIScript.onload = function() {
+            initializeSortableClues();
+        };
+        document.head.appendChild(jqueryUIScript);
+
+        // Load jQuery UI CSS
+        var jqueryUICSS = document.createElement('link');
+        jqueryUICSS.rel = 'stylesheet';
+        jqueryUICSS.href = 'https://code.jquery.com/ui/1.12.1/themes/ui-lightness/jquery-ui.css';
+        document.head.appendChild(jqueryUICSS);
+    } else {
+        // jQuery UI is already loaded
+        jQuery(document).ready(function($) {
+            initializeSortableClues();
+        });
+    }
+
+    }
+
+    function initializeSortableClues() {
+        if (jQuery('#sortable-clues-list').length === 0) return;
+
+        jQuery('#sortable-clues-list').sortable({
+            items: '.clue-item',
+            handle: '.drag-handle',
+            placeholder: 'ui-sortable-placeholder',
+            forcePlaceholderSize: true,
+            tolerance: 'pointer',
+            start: function(event, ui) {
+                // Add visual feedback when starting drag
+                jQuery('.clues-list').addClass('sorting');
+                showSaveOrderNotice();
+            },
+            stop: function(event, ui) {
+                // Remove visual feedback when stopping drag
+                jQuery('.clues-list').removeClass('sorting');
+
+                // Get new order of clue IDs
+                var clueIds = [];
+                jQuery('#sortable-clues-list .clue-item').each(function() {
+                    clueIds.push(jQuery(this).data('clue-id'));
+                });
+
+                // Send AJAX request to save new order
+                saveClueOrder(clueIds);
+            }
+        }).disableSelection();
+    }
+
+    function showSaveOrderNotice() {
+        if (jQuery('.save-order-notice').length === 0) {
+            var notice = '<div class="save-order-notice">📝 Drag clues to reorder them. Changes will be saved automatically.</div>';
+            jQuery('#sortable-clues-list').before(notice);
+        }
+        jQuery('.save-order-notice').slideDown();
+    }
+
+    function saveClueOrder(clueIds) {
+        // Show saving indicator
+        var notice = jQuery('.save-order-notice');
+        notice.html('💾 Saving new clue order...').css('background', '#fff3cd');
+
+        jQuery.post('<?php echo admin_url('admin-ajax.php'); ?>', {
+            action: 'reorder_clues',
+            clue_ids: clueIds,
+            nonce: '<?php echo wp_create_nonce('reorder_clues_nonce'); ?>'
+        }, function(response) {
+            if (response.success) {
+                // Update clue numbers in the UI
+                updateClueNumbers();
+                notice.html('✅ Clue order saved successfully!').css('background', '#d1edcc');
+                setTimeout(function() {
+                    notice.slideUp();
+                }, 2000);
+            } else {
+                notice.html('❌ Error saving order: ' + response.data).css('background', '#f8d7da');
+            }
+        }).fail(function() {
+            notice.html('❌ Network error - please try again').css('background', '#f8d7da');
+        });
+    }
+
+    function updateClueNumbers() {
+        jQuery('#sortable-clues-list .clue-item').each(function(index) {
+            var newNumber = index + 1;
+            jQuery(this).find('h4').html(function(i, html) {
+                return html.replace(/Clue #\d+/, 'Clue #' + newNumber);
+            });
+        });
+    }
+
+    function addNewClue(huntCode) {
+        alert('Add New Clue functionality coming soon for hunt: ' + huntCode);
+    }
+
+    function toggleClueStatus(clueId, newStatus) {
+        if (confirm('Are you sure you want to ' + (newStatus === 'true' ? 'activate' : 'deactivate') + ' this clue?')) {
+            alert('Toggle clue status functionality coming soon');
+        }
+    }
+
+    function deleteClue(clueId) {
+        if (confirm('Are you sure you want to delete this clue? This action cannot be undone.')) {
+            alert('Delete clue functionality coming soon');
+        }
+    }
+
     // Manage Clues Modal
     function manageClues(questId) {
         document.getElementById('manage-clues-modal').style.display = 'block';
@@ -7493,6 +7310,7 @@ function puzzlepath_quests_page() {
         }, function(response) {
             if (response.success) {
                 document.getElementById('manage-clues-content').innerHTML = response.data;
+                ensureClueSorting();
             } else {
                 document.getElementById('manage-clues-content').innerHTML = 'Error loading clues: ' + (response.data || 'Unknown error');
             }
@@ -7567,11 +7385,13 @@ function puzzlepath_quests_page() {
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 15px;">
                     <div>
                         <label for="edit-answer"><strong>Answer:</strong> <span style="color: #666;">(for reference)</span></label>
-                        <input type="text" id="edit-answer" value="${clue.answer || ''}" style="width: 100%; padding: 5px; margin-top: 5px;" placeholder="Answer description or hint">
+                        <input type="text" id="edit-answer" value="" style="width: 100%; padding: 5px; margin-top: 5px;" placeholder="Answer description or hint">
                     </div>
                     <div>
                         <label for="edit-required-answer"><strong>Required Answer:</strong> <span style="color: #d63638;">*</span></label>
-                        <input type="text" id="edit-required-answer" value="${clue.required_answer || clue.answer || ''}" style="width: 100%; padding: 5px; margin-top: 5px;" required placeholder="Exact answer participants must provide">
+                        <input type="text" id="edit-required-answer" value="" style="width: 100%; padding: 5px; margin-top: 5px;" placeholder="Answer participants must provide" aria-describedby="edit-required-answer-warning">
+                        <button type="button" id="copy-reference-answer" class="button">Copy Reference Answer</button>
+                        <p id="edit-required-answer-warning" role="alert" hidden style="color: #b32d2e;">Required Answer is missing. This question needs an explicit answer before it can be validated. Enter one or choose Copy Reference Answer, then save.</p>
                     </div>
                 </div>
                 
@@ -7668,6 +7488,17 @@ function puzzlepath_quests_page() {
         `;
         
         document.getElementById('edit-clue-content').innerHTML = formHtml;
+        var requiredField = document.getElementById('edit-required-answer');
+        document.getElementById('edit-answer').value = clue.answer ?? '';
+        requiredField.value = clue.required_answer ?? '';
+        requiredField.dataset.validationType = clue.validation_type || 'exact';
+        requiredField.addEventListener('input', updateRequiredAnswerWarning);
+        document.getElementById('copy-reference-answer').addEventListener('click', function() {
+            requiredField.value = document.getElementById('edit-answer').value;
+            updateRequiredAnswerWarning();
+        });
+        updateRequiredAnswerWarning();
+
         
         // Initialize the input type options display
         setTimeout(function() {
@@ -7675,6 +7506,23 @@ function puzzlepath_quests_page() {
         }, 100);
     }
     
+    function editRequiresAnswer() {
+        var field = document.getElementById('edit-required-answer');
+        var type = document.getElementById('edit-input-type').value;
+        var mode = field.dataset.validationType;
+        return mode !== 'any' && (type === 'text' || type === 'multiple_choice' ||
+            (type === 'number' && mode !== 'numeric_range'));
+    }
+
+    function updateRequiredAnswerWarning() {
+        var field = document.getElementById('edit-required-answer');
+        var missing = editRequiresAnswer() && field.value.trim() === '';
+        field.required = editRequiresAnswer();
+        field.setAttribute('aria-invalid', missing ? 'true' : 'false');
+        document.getElementById('edit-required-answer-warning').hidden = !missing;
+        return missing;
+    }
+
     function saveClueChanges() {
         // Basic validation
         var clueOrder = document.getElementById('edit-clue-order').value;
@@ -7694,10 +7542,8 @@ function puzzlepath_quests_page() {
             return;
         }
         
-        var requiredAnswer = document.getElementById('edit-required-answer').value.trim();
-        
-        if (!requiredAnswer) {
-            alert('Required Answer is required');
+        if (updateRequiredAnswerWarning()) {
+            alert('Required Answer is missing. Enter an answer or explicitly copy the reference answer before saving.');
             document.getElementById('edit-required-answer').focus();
             return;
         }
@@ -7816,6 +7662,7 @@ function puzzlepath_quests_page() {
                 }, function(response) {
                     if (response.success) {
                         document.getElementById('manage-clues-content').innerHTML = response.data;
+                ensureClueSorting();
                     } else {
                         document.getElementById('manage-clues-content').innerHTML = 'Error refreshing clues: ' + (response.data || 'Unknown error');
                     }
@@ -8030,6 +7877,7 @@ function puzzlepath_quests_page() {
     
     // Toggle input type options for edit modal
     function toggleEditInputOptions() {
+        updateRequiredAnswerWarning();
         // Hide all options first
         document.querySelectorAll('#edit-clue-modal .input-type-options').forEach(function(div) {
             div.style.display = 'none';

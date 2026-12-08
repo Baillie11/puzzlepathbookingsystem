@@ -107,13 +107,6 @@ function puzzlepath_quest_progress_page() {
             elseif (($_POST['progress_action']??'')==='complete') { puzzlepath_mark_quest_completed(absint($_POST['booking_id']??0),sanitize_textarea_field(wp_unslash($_POST['note']??''))); echo '<div class="notice notice-success"><p>Quest completion recorded. No payment or email action was performed.</p></div>'; }
         } catch (Throwable $e) { echo '<div class="notice notice-error"><p>'.esc_html($e->getMessage()).'</p></div>'; }
     }
-    $table=$wpdb->prefix.'pp_booking_progress';
-    $counts=$wpdb->get_results("SELECT quest_status,COUNT(*) AS total FROM $table GROUP BY quest_status",OBJECT_K);
-    echo '<p><strong>Recorded completions: '.esc_html($counts['completed']->total??0).'</strong> &nbsp; Recorded starts without completion: '.esc_html($counts['in_progress']->total??0).'</p>';
-    if (puzzlepath_progress_table_exists('pp_quest_tracking')) {
-        $legacy=$wpdb->get_var('SELECT COUNT(*) FROM pp_quest_tracking WHERE end_time IS NOT NULL');
-        echo '<p>App tracking records with a finish time: '.esc_html($legacy).'. Historical imports match both booking code and quest ID and require consistent timestamps. Used-booking records alone are not treated as proof of completion.</p><form method="post">';wp_nonce_field('puzzlepath_quest_progress');echo '<button class="button" name="progress_action" value="import">Import recorded app progress (up to 200 records)</button></form>';
-    } else echo '<p>No historical app tracking table was found in the booking database.</p>';
     $id=absint($_GET['booking_id']??$_POST['booking_id']??0);
     if ($id) {
         $b=$wpdb->get_row($wpdb->prepare("SELECT id,booking_code,payment_status FROM {$wpdb->prefix}pp_bookings WHERE id=%d",$id));
@@ -124,6 +117,101 @@ function puzzlepath_quest_progress_page() {
             }
         }
     }
+    $live_url = add_query_arg(
+        [
+            'action' => 'puzzlepath_live_clue_progress',
+            'booking_id' => $id,
+            '_ajax_nonce' => wp_create_nonce('puzzlepath_live_clue_progress'),
+        ],
+        admin_url('admin-ajax.php')
+    );
+    wp_enqueue_script('puzzlepath-live-progress', plugins_url('js/quest-progress.js', dirname(__DIR__) . '/puzzlepath-booking.php'), [], '1.0.0', true);
+    echo '<p>Clue counts update every 10 seconds while this tab is open. Counts reflect clues saved by the quest app.</p>';
+    echo '<p id="puzzlepath-live-progress-status" role="status"></p>';
+    echo '<div id="puzzlepath-live-progress" data-url="' . esc_url($live_url) . '">';
+    puzzlepath_render_live_progress($id);
+    echo '</div>';
+    if (puzzlepath_progress_table_exists('pp_quest_tracking')) {
+        $legacy=$wpdb->get_var('SELECT COUNT(*) FROM pp_quest_tracking WHERE end_time IS NOT NULL');
+        echo '<p>App tracking records with a finish time: '.esc_html($legacy).'. Historical imports match both booking code and quest ID and require consistent timestamps. Used-booking records alone are not treated as proof of completion.</p><form method="post">';wp_nonce_field('puzzlepath_quest_progress');echo '<button class="button" name="progress_action" value="import">Import recorded app progress (up to 200 records)</button></form>';
+    } else echo '<p>No historical app tracking table was found in the booking database.</p>';
     echo '</div>';
 }
-add_action('admin_menu',function(){ add_submenu_page('puzzlepath-booking','Quest Progress','Quest Progress','manage_options','puzzlepath-quest-progress','puzzlepath_quest_progress_page'); });
+
+function puzzlepath_clue_progress_label($booking) {
+    if (!(int) $booking->total_clues) {
+        return 'Unavailable';
+    }
+    return sprintf('%d of %d clues saved', $booking->saved_clues, $booking->total_clues);
+}
+
+function puzzlepath_render_live_progress($booking_id) {
+    global $wpdb;
+    $progress_table = $wpdb->prefix . 'pp_booking_progress';
+    $bookings_table = $wpdb->prefix . 'pp_bookings';
+    $events_table = $wpdb->prefix . 'pp_events';
+    $answers_table = $wpdb->prefix . 'pp_user_answers';
+    $clues_table = $wpdb->prefix . 'pp_clues';
+    $clue_counts = 'NULL AS saved_clues, NULL AS total_clues';
+    if (puzzlepath_progress_table_exists($answers_table)) {
+        $clue_counts = "(SELECT COUNT(*) FROM $clues_table c
+                          WHERE c.hunt_id = b.event_id AND c.is_active = 1
+                            AND EXISTS (SELECT 1 FROM $answers_table a
+                                        WHERE a.clue_id = c.id
+                                          AND BINARY a.booking_code = BINARY b.booking_code AND a.is_correct = 1)) AS saved_clues,
+                        (SELECT COUNT(*) FROM $clues_table c
+                         WHERE c.hunt_id = b.event_id AND c.is_active = 1) AS total_clues";
+    }
+    $rows = $wpdb->get_results(
+        "SELECT b.id, b.booking_code, b.customer_name, e.title AS quest_title, p.quest_status,
+                CASE WHEN p.quest_status = 'completed' THEN p.completed_at ELSE p.started_at END AS progress_at, $clue_counts
+         FROM $progress_table p
+         INNER JOIN $bookings_table b ON b.id = p.booking_id
+         LEFT JOIN $events_table e ON e.id = b.event_id
+         WHERE p.quest_status IN ('completed', 'in_progress')
+         ORDER BY progress_at DESC, b.id DESC"
+    );
+    $groups = ['completed' => [], 'in_progress' => []];
+    foreach ($rows as $row) {
+        $groups[$row->quest_status][] = $row;
+        if ((int) $row->id === $booking_id) {
+            echo '<p><strong>Clue progress:</strong> ' . esc_html(puzzlepath_clue_progress_label($row)) . '</p>';
+        }
+    }
+    $headings = [
+        'completed' => 'Recorded completions',
+        'in_progress' => 'Recorded starts without completion',
+    ];
+    foreach ($groups as $status => $bookings) {
+        echo '<h2>' . esc_html($headings[$status]) . ': ' . esc_html(count($bookings)) . '</h2>';
+        if (!$bookings) {
+            echo '<p>No bookings in this status.</p>';
+            continue;
+        }
+        $date_heading = $status === 'completed' ? 'Completed' : 'Started';
+        echo '<table class="widefat striped"><thead><tr><th scope="col">Booking code</th><th scope="col">Customer</th><th scope="col">Quest</th><th scope="col">' . esc_html($date_heading) . '</th><th scope="col">Clue progress</th><th scope="col">Details</th></tr></thead><tbody>';
+        foreach ($bookings as $booking) {
+            $details_url = add_query_arg(
+                ['page' => 'puzzlepath-quest-progress', 'booking_id' => (int) $booking->id],
+                admin_url('admin.php')
+            );
+            echo '<tr><th scope="row">' . esc_html($booking->booking_code) . '</th>'
+                . '<td>' . esc_html($booking->customer_name) . '</td>'
+                . '<td>' . esc_html($booking->quest_title ?? 'Unavailable') . '</td>'
+                . '<td>' . esc_html(puzzlepath_progress_datetime($booking->progress_at)) . '</td>'
+                . '<td>' . esc_html(puzzlepath_clue_progress_label($booking)) . '</td>'
+                . '<td><a href="' . esc_url($details_url) . '" aria-label="' . esc_attr('Progress details for ' . $booking->booking_code) . '">Progress details</a></td></tr>';
+        }
+        echo '</tbody></table>';
+    }
+}
+
+add_action('wp_ajax_puzzlepath_live_clue_progress', function () {
+    if (!current_user_can('manage_options')) {
+        wp_send_json_error(null, 403);
+    }
+    check_ajax_referer('puzzlepath_live_clue_progress');
+    ob_start();
+    puzzlepath_render_live_progress(absint($_GET['booking_id'] ?? 0));
+    wp_send_json_success(ob_get_clean());
+});
