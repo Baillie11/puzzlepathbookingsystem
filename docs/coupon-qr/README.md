@@ -9,8 +9,8 @@ or checkout pricing code.
 1. Back up the installed PuzzlePath Booking plugin and the landing page
    files. Copy the contents of plugin-files into the active plugin folder.
    Apply plugin-main.patch with that folder as the working directory.
-   The patch contains the version header and two integration points.
-   If the live main file differs from the supplied 2.9.3 copy, merge the
+   The patch contains two integration points.
+   If the live main file differs from the development copy, merge the
    two integration points into the live copy. Keep the plugin active
    throughout deployment so its existing activation hook does not run.
 2. For landingpage.patch, use a working folder with public/index.php

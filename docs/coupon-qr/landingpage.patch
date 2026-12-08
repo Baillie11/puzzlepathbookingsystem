@@ -1,13 +1,6 @@
 diff --git a/public/index.php b/public/index.php
 --- a/public/index.php
 +++ b/public/index.php
-@@ -1,6 +1,5 @@
- <?php
- declare(strict_types=1);
--require '/home/ozbizfin/puzzlepath-landing-private/config/hosting.php';
- $appRoot=getenv('PP_APP_ROOT') ?: dirname(__DIR__);
- require $appRoot.'/src/core.php';
- header("Content-Security-Policy: default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
 @@ -13,6 +12,23 @@ $storage=getenv('PP_STORAGE') ?: $appRoot.'/var';
  $campaigns=require $appRoot.'/config/campaigns.php';
  $resolved=resolveCampaign(scalarParam($_GET,'campaign'),$campaigns);
