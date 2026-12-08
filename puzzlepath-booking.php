@@ -14,6 +14,7 @@ require_once __DIR__ . '/includes/quest-progress.php';
 require_once __DIR__ . '/includes/badge-assets.php';
 require_once __DIR__ . '/includes/completion-email.php';
 require_once __DIR__ . '/includes/repeat-hunter.php';
+require_once __DIR__ . '/includes/coupon-qr.php';
 
 /**
  * Activation hook to create/update database tables.
@@ -3555,6 +3556,7 @@ function puzzlepath_coupons_page() {
                     echo '<a href="' . admin_url('admin.php?page=puzzlepath-coupons&action=edit&coupon_id=' . $coupon->id) . '">Edit</a> | ';
                     $delete_nonce = wp_create_nonce('puzzlepath_delete_coupon_' . $coupon->id);
                     echo '<a href="' . admin_url('admin.php?page=puzzlepath-coupons&action=delete&coupon_id=' . $coupon->id . '&_wpnonce=' . $delete_nonce) . '" onclick="return confirm(\'Are you sure you want to delete this coupon?\')">Delete</a>';
+                    puzzlepath_coupon_qr_control($coupon->code);
                     echo '</td>';
                     echo '</tr>';
                 }
