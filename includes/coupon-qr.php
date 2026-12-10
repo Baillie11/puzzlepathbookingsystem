@@ -31,7 +31,7 @@ function puzzlepath_landing_coupon(WP_REST_Request $request) {
     if (is_string($code) && $code !== '' && strlen($code) <= 200 && !preg_match('/^RH-/i', $code)) {
         $table = $wpdb->prefix . 'pp_coupons';
         $coupon = $wpdb->get_row($wpdb->prepare(
-            "SELECT code, discount_percent, expires_at, max_uses, times_used FROM $table WHERE code = %s",
+            "SELECT code, discount_percent, discount_amount_cents, expires_at, max_uses, times_used FROM $table WHERE code = %s",
             $code
         ));
         if ($wpdb->last_error) {
@@ -40,7 +40,10 @@ function puzzlepath_landing_coupon(WP_REST_Request $request) {
         if ($coupon && (!$coupon->expires_at || strtotime($coupon->expires_at) >= time())
             && ($coupon->max_uses <= 0 || $coupon->times_used < $coupon->max_uses)) {
             $percent = (int) $coupon->discount_percent;
-            if ($percent > 0 && $percent <= 100) {
+            $amount_cents = (int) $coupon->discount_amount_cents;
+            if ($amount_cents > 0) {
+                $offer = ['code' => $coupon->code, 'amount_cents' => $amount_cents];
+            } elseif ($percent > 0 && $percent <= 100) {
                 $offer = ['code' => $coupon->code, 'percent' => $percent];
             }
         }
