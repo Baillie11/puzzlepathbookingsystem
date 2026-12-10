@@ -1,0 +1,105 @@
+diff --git a/public/index.php b/public/index.php
+index ecfebf1..c6ad76f 100644
+--- a/public/index.php
++++ b/public/index.php
+@@ -21,6 +21,7 @@ if (array_key_exists('discount',$_GET)) {
+     ['offer'=>$qrOffer,'error'=>$qrError]=resolveQrCoupon($requestedCode);
+     if ($qrOffer && $campaign['provider']==='puzzlepath') {
+         $campaign['percent']=$qrOffer['percent'];
++        $campaign['amount_cents']=$qrOffer['amount_cents'];
+         $campaign['coupon']=$qrOffer['code'];
+         $campaign['source']='qr';
+         $couponParams=['discount'=>$qrOffer['code']];
+diff --git a/src/core.php b/src/core.php
+index 85bc465..7f7872e 100644
+--- a/src/core.php
++++ b/src/core.php
+@@ -48,11 +48,16 @@ function resolveQrCoupon(string $code, ?callable $loader=null): array {
+         if (!array_key_exists('offer',$data)) throw new RuntimeException('Coupon response unavailable.');
+         if ($data['offer'] === null) return $unavailable;
+         $offer=$data['offer'];
+-        if (!is_array($offer) || !is_string($offer['code'] ?? null) || $offer['code']===''
+-            || !is_int($offer['percent'] ?? null) || $offer['percent']<1 || $offer['percent']>100) {
++        if (!is_array($offer) || !is_string($offer['code'] ?? null) || $offer['code']==='' ) {
+             throw new RuntimeException('Coupon response is invalid.');
+         }
+-        return ['offer'=>$offer,'error'=>null];
++        $percent=$offer['percent'] ?? 0;
++        $amount=$offer['amount_cents'] ?? 0;
++        if (!is_int($percent) || $percent<0 || $percent>100 || !is_int($amount) || $amount<0
++            || ($percent>0)===($amount>0)) {
++            throw new RuntimeException('Coupon response is invalid.');
++        }
++        return ['offer'=>['code'=>$offer['code'],'percent'=>$percent,'amount_cents'=>$amount],'error'=>null];
+     } catch (Throwable $e) {
+         return ['offer'=>null,'error'=>'We couldn’t check this coupon right now. Please try again shortly.'];
+     }
+@@ -77,16 +82,25 @@ function catalogue(string $mode, string $storage, bool $fresh=false, ?callable $
+         return ['quests'=>[],'stale'=>true,'snapshot'=>false];
+     }
+ }
+-function quote(int $cents, array $campaign): int { return intdiv($cents*(100-$campaign['percent'])+50,100); }
++function discountLabel(array $campaign): string {
++    $amount=$campaign['amount_cents'] ?? 0;
++    if ($amount>0) return '$'.number_format($amount/100,$amount%100===0?0:2).' off';
++    return $campaign['percent']>0 ? $campaign['percent'].'% off' : '';
++}
++function quote(int $cents, array $campaign): int {
++    $amount=$campaign['amount_cents'] ?? 0;
++    return $amount>0 ? max(0,$cents-$amount) : intdiv($cents*(100-$campaign['percent'])+50,100);
++}
+ interface BookingProvider { public function destination(array $quest, array $campaign): string; }
+ final class PuzzlePathProvider implements BookingProvider {
+     public function __construct(private bool $promotionVerified=false) {}
+     public function destination(array $quest,array $campaign): string {
+         if ($quest['id']<1) throw new RuntimeException('Please choose an available quest.');
+-        if ($campaign['percent'] && !$this->promotionVerified) throw new RuntimeException('We cannot confirm your promotional price yet. Please try again later; you have not been sent to a full-price checkout.');
++        $hasDiscount=discountLabel($campaign)!=='';
++        if ($hasDiscount && !$this->promotionVerified) throw new RuntimeException('We cannot confirm your promotional price yet. Please try again later; you have not been sent to a full-price checkout.');
+         $params=['event_id'=>$quest['id'],'utm_source'=>$campaign['source'],'utm_medium'=>$campaign['source']==='qr'?'print':'referral','utm_campaign'=>$campaign['id']];
+         // Existing js/discount-link.js contract. An empty discount clears a previously saved voucher.
+-        $params['discount']=$campaign['percent'] ? $campaign['coupon'] : '';
++        $params['discount']=$hasDiscount ? $campaign['coupon'] : '';
+         return 'https://puzzlepath.com.au/book-today/?'.http_build_query($params);
+     }
+ }
+diff --git a/src/includes/island.php b/src/includes/island.php
+index b6e0543..baa0876 100644
+--- a/src/includes/island.php
++++ b/src/includes/island.php
+@@ -5,7 +5,7 @@ function island(array $item, int $shape, string $type='quest'): void { global $c
+   <div class="island-content">
+    <?php if ($type !== 'quest'): ?><span class="eyebrow"><?= esc($item['label'] ?? 'A little good to know') ?></span><?php endif ?>
+    <h3><?= esc($item['title']) ?></h3>
+-   <?php if ($type === 'pricing' && $quests): $prices=array_column($quests,'price'); $base=min($prices); ?><div class="price"><?php if ($campaign['percent']): ?><s>$<?= number_format($base/100,2) ?></s><?php endif ?> <strong>$<?= number_format(quote($base,$campaign)/100,2) ?></strong><span><?= count(array_unique($prices))>1?'from · ':'' ?>per group · AUD</span></div><?php endif ?>
++   <?php if ($type === 'pricing' && $quests): $prices=array_column($quests,'price'); $base=min($prices); ?><div class="price"><?php if (discountLabel($campaign)!==''): ?><s>$<?= number_format($base/100,2) ?></s><?php endif ?> <strong>$<?= number_format(quote($base,$campaign)/100,2) ?></strong><span><?= count(array_unique($prices))>1?'from · ':'' ?>per group · AUD</span></div><?php endif ?>
+    <p><?= esc($item['description']) ?></p>
+    <?php if ($type === 'quest'): ?><a class="button" href="?<?= esc(http_build_query(['action'=>'book','quest'=>$item['id'],'campaign'=>$campaignSlug]+($couponParams ?? []))) ?>" aria-label="Book <?= esc($item['title']) ?>">Book Now <span aria-hidden="true">↗</span></a><?php endif ?>
+   </div>
+diff --git a/src/page.php b/src/page.php
+index 1718e9e..50c78e6 100644
+--- a/src/page.php
++++ b/src/page.php
+@@ -7,11 +7,11 @@
+ <header class="header">
+  <a class="header-brand" href="#" aria-label="Puzzle Path home"><div class="brand-art"><strong class="brand-wordmark">Puzzle<br>Path</strong></div><span>Out here,<br><em>curiosity leads the way.</em></span></a>
+  <svg class="header-paws" viewBox="0 0 200 80" aria-hidden="true"><use href="assets/svg/footprints.svg#paw" width="20" height="26" transform="translate(15 48) rotate(65)"/><use href="assets/svg/footprints.svg#paw" width="20" height="26" transform="translate(52 35) rotate(80)"/><use href="assets/svg/footprints.svg#paw" width="20" height="26" transform="translate(90 48) rotate(98)"/><use href="assets/svg/footprints.svg#paw" width="20" height="26" transform="translate(130 36) rotate(75)"/><use href="assets/svg/footprints.svg#paw" width="20" height="26" transform="translate(170 28) rotate(55)"/></svg>
+- <nav aria-label="Main navigation"><a class="trail-sign" href="#adventures">Find an adventure <span aria-hidden="true">→</span></a><a class="trail-sign" href="#how-it-works">How to play <span aria-hidden="true">↗</span></a><a class="nav-offer" href="#pricing"><small>A little treat for your team</small><strong><?= $campaign['percent'] ? esc((string)$campaign['percent']).'% off' : 'Let’s explore' ?></strong><span>Let’s explore! <span aria-hidden="true">↗</span></span></a></nav>
++ <nav aria-label="Main navigation"><a class="trail-sign" href="#adventures">Find an adventure <span aria-hidden="true">→</span></a><a class="trail-sign" href="#how-it-works">How to play <span aria-hidden="true">↗</span></a><a class="nav-offer" href="#pricing"><small>A little treat for your team</small><strong><?= esc(discountLabel($campaign) ?: 'Let’s explore') ?></strong><span>Let’s explore! <span aria-hidden="true">↗</span></span></a></nav>
+ </header>
+ <main>
+ <section class="hero" aria-labelledby="hero-heading">
+- <div class="hero-copy"><span class="eyebrow">A little curiosity. A whole lot of discovery.</span><h1 id="hero-heading">Your next<br>adventure<br><em>starts here.</em></h1><p>Discover South East Queensland, one clue at a time. Follow Koko and find your next self-guided Puzzle Path adventure.</p><?php if ($qrOffer): ?><p class="status-message"><strong><?= esc((string)$qrOffer['percent']) ?>% off</strong> with coupon <strong><?= esc($qrOffer['code']) ?></strong>. Your code will carry through to checkout.</p><?php elseif ($qrError): ?><p class="status-message" role="alert"><?= esc($qrError) ?></p><?php endif ?><a class="button hero-button" href="#adventures">Explore Adventures <span aria-hidden="true">↓</span></a><div class="hero-detail">Your people. Your pace. Your next great story.</div></div>
++ <div class="hero-copy"><span class="eyebrow">A little curiosity. A whole lot of discovery.</span><h1 id="hero-heading">Your next<br>adventure<br><em>starts here.</em></h1><p>Discover South East Queensland, one clue at a time. Follow Koko and find your next self-guided Puzzle Path adventure.</p><?php if ($qrOffer): ?><p class="status-message"><strong><?= esc(discountLabel($qrOffer)) ?></strong> with coupon <strong><?= esc($qrOffer['code']) ?></strong>. Your code will carry through to checkout.</p><?php elseif ($qrError): ?><p class="status-message" role="alert"><?= esc($qrError) ?></p><?php endif ?><a class="button hero-button" href="#adventures">Explore Adventures <span aria-hidden="true">↓</span></a><div class="hero-detail">Your people. Your pace. Your next great story.</div></div>
+  <div class="hero-koko"><span class="koko-greeting">“Come on,<br>let’s get curious!”</span><img src="assets/images/koko-480.jpg" srcset="assets/images/koko-240.jpg 240w, assets/images/koko-480.jpg 480w, assets/images/koko-720.jpg 720w" sizes="(max-width: 700px) 240px, 360px" width="1024" height="1536" alt="Koko, our koala guide, holding her map and magnifying glass"><span class="koko-caption">Meet Koko, your adventure guide</span></div>
+ </section>
+ <section class="journey" id="adventures" aria-labelledby="journey-heading">
+@@ -24,7 +24,7 @@
+  $items=[];
+  foreach ($quests as $i=>$quest) {
+    $items[]=['item'=>$quest,'type'=>'quest','shape'=>[1,3,4,6,7][$i%5]];
+-   if ($i===0) $items[]=['item'=>['title'=>'One price. Up to five adventurers!','label'=>$campaign['percent']?'Your little invitation · '.$campaign['percent'].'% off':'Your team. Your adventure.','description'=>'Up to five participants per group. Share the discoveries at your own pace.'],'type'=>'pricing','shape'=>2,'anchor'=>'pricing'];
++   if ($i===0) $items[]=['item'=>['title'=>'One price. Up to five adventurers!','label'=>discountLabel($campaign)!==''?'Your little invitation · '.discountLabel($campaign):'Your team. Your adventure.','description'=>'Up to five participants per group. Share the discoveries at your own pace.'],'type'=>'pricing','shape'=>2,'anchor'=>'pricing'];
+    if ($i===2) $items[]=['item'=>['title'=>'How does Puzzle Path work?','label'=>'As easy as one, two, clue','description'=>'Choose your adventure, follow the clues and explore at your own pace!'],'type'=>'information','shape'=>5,'anchor'=>'how-it-works'];
+  }
+  if (!$quests) echo '<p class="status-message">Our adventures are temporarily unavailable. Please come back shortly.</p>';

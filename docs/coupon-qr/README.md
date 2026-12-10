@@ -33,3 +33,15 @@ code and percentage. It checks global usage and expiry. Checkout still
 checks customer-specific eligibility. Keep the landing response and
 /wp-json/puzzlepath/v1/landing-coupon uncached so usage and expiry stay
 current. Existing printed campaign links remain supported.
+
+## Fixed-dollar QR vouchers
+
+Apply the WordPress update containing the fixed-dollar lookup. Apply
+`fixed-dollar-landingpage.patch` on top of the earlier landing-page QR
+update from a working directory containing `public/index.php` and `src/`.
+Keep the installed hosting bootstrap and configuration in place.
+
+The landing page accepts either a whole percentage or an integer AUD cent
+amount and passes the coupon code to checkout. The QR URL format is unchanged.
+Verify a fixed voucher, a percentage voucher and an expired voucher without
+submitting a live payment.

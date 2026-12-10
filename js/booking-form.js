@@ -2,6 +2,7 @@ jQuery(document).ready(function($) {
     var basePrice = 0;
     var ticketCount = 1;
     var discountPercent = 0;
+    var discountAmountCents = 0;
     var couponApplied = false;
     var couponPending = false;
     var couponRejected = false;
@@ -27,6 +28,7 @@ jQuery(document).ready(function($) {
         couponRejected = false;
         couponApplied = false;
         discountPercent = 0;
+        discountAmountCents = 0;
         $('#apply-coupon').prop('disabled', false).text('Apply Coupon');
     }
 
@@ -48,7 +50,12 @@ jQuery(document).ready(function($) {
         if (basePrice > 0) {
             // Round the final payable amount in cents, matching the server's Stripe amount.
             var subtotalCents = Math.round(basePrice * 100) * ticketCount;
-            var totalCents = couponApplied ? Math.round(subtotalCents * (100 - discountPercent) / 100) : subtotalCents;
+            var totalCents = subtotalCents;
+            if (couponApplied) {
+                totalCents = discountAmountCents > 0
+                    ? Math.max(0, subtotalCents - discountAmountCents)
+                    : Math.round(subtotalCents * (100 - discountPercent) / 100);
+            }
             var subtotal = subtotalCents / 100;
             var discountAmount = 0;
             
@@ -66,7 +73,8 @@ jQuery(document).ready(function($) {
             $('#total').text(finalTotal.toFixed(2));
             
             if (couponApplied) {
-                $('#coupon-message').html('<span style="color: green;">✓ Discount of ' + discountPercent + '% applied!</span>');
+                var savings = discountAmountCents > 0 ? '$' + discountAmount.toFixed(2) : discountPercent + '%';
+                $('#coupon-message').empty().append($('<span>').css('color', 'green').text('✓ Discount of ' + savings + ' applied!'));
             }
 
         } else {
@@ -158,12 +166,14 @@ jQuery(document).ready(function($) {
                 if (sequence !== couponSequence) return;
                 if (response.success) {
                     discountPercent = parseFloat(response.data.discount_percent);
+                    discountAmountCents = Number(response.data.discount_amount_cents) || 0;
                     couponApplied = true;
                     calculateAndDisplayTotal(); // This will show the updated price and success message
                 } else {
                     couponRejected = true;
                     couponApplied = false;
                     discountPercent = 0;
+                    discountAmountCents = 0;
                     $('#coupon-message').text(response.data.message);
                     calculateAndDisplayTotal(); // Recalculate to remove any previous discount
                 }
@@ -173,6 +183,7 @@ jQuery(document).ready(function($) {
                 couponRejected = true;
                 couponApplied = false;
                 discountPercent = 0;
+                discountAmountCents = 0;
                 $('#coupon-message').html('<span style="color: red;">An error occurred. Please try again.</span>');
                 calculateAndDisplayTotal(); // Recalculate to remove any previous discount
             },
