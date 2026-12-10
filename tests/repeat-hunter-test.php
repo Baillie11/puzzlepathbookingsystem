@@ -17,6 +17,7 @@ class RepeatDatabase {
  function insert($table,$row){$this->booking=$row;return 1;}function update(...$args){return 1;}
 }
 require __DIR__.'/../includes/repeat-hunter.php';
+require __DIR__.'/../includes/coupon-discounts.php';
 function rhCheck($ok,$message){if(!$ok)throw new Exception($message);}
 $wpdb=new RepeatDatabase;
 rhCheck(pp_rh_cents(19.95,1)===['subtotal_cents'=>1995,'discount_cents'=>499,'total_cents'=>1496],'One carload cents mismatch');
@@ -39,7 +40,7 @@ $bad=$params;$bad['email']='other@example.test';rhCheck(is_wp_error($filters['re
 $bad=$params;$bad['tickets']=0;rhCheck(is_wp_error($filters['rest_request_before_callbacks'](null,null,new RepeatRequest($bad))),'Zero quantity accepted');
 unset($_COOKIE['PPRepeatHunter']);rhCheck(is_wp_error($filters['rest_request_before_callbacks'](null,null,$request)),'Missing dashboard handoff accepted');$_COOKIE['PPRepeatHunter']=$code;
 $source=file_get_contents(__DIR__.'/../puzzlepath-booking.php');$start=strpos($source,'        public function create_payment_intent(');$end=strpos($source,'        public function handle_webhook(',$start);
-eval('class RepeatPaymentFixture {'.substr($source,$start,$end-$start).' function get_stripe_keys(){return ["secret"=>"fixture"]; } function generate_unique_booking_code($event){return "FIXTURE-BOOKING";} function process_free_booking(...$args){throw new Exception("Unexpected free booking");}}');
+eval('class RepeatPaymentFixture {'.substr($source,$start,$end-$start).' function get_stripe_keys(){return ["secret"=>"fixture"]; } function generate_unique_booking_code($event){return "FIXTURE-BOOKING";} function process_free_booking($event_id,$tickets,$params,$event,$coupon_id){return new WP_REST_Response(["free_booking"=>true,"coupon_id"=>$coupon_id]);}}');
 $response=(new RepeatPaymentFixture)->create_payment_intent($request);rhCheck($response instanceof WP_REST_Response&&\Stripe\PaymentIntent::$amount===1496&&$wpdb->booking['total_price']===14.96&&$wpdb->booking['coupon_id']===9,'Stripe amount or persisted discount mismatch');
 $params['tickets']=2;(new RepeatPaymentFixture)->create_payment_intent(new RepeatRequest($params));rhCheck(\Stripe\PaymentIntent::$amount===2993&&$wpdb->booking['total_price']===29.93,'Quantity Stripe amount mismatch');
 echo "PASS: expiry, customer binding, handoff, quantity, cent rounding, stored coupon and actual Stripe amount construction (mock API).\n";

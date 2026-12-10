@@ -86,5 +86,14 @@ function success(request, percent = 25) {
     assert.equal(initial.requests.length, 1);
     success(initial.requests[0], 100);
     assert.equal(initial.w.puzzlepathCurrentTotal, 0);
+    const fixed = await checkout(page('?discount=FIXED'));
+    fixed.$('#event_id').val('1').trigger('change');
+    fixed.requests[0].success({ success: true, data: { discount_percent: 0, discount_amount_cents: 4500 } });
+    fixed.requests[0].complete();
+    assert.equal(fixed.$('#total').text(), '0.00');
+    assert.equal(fixed.$('#discount').text(), '40.00');
+    fixed.$('#tickets').val('2').trigger('input');
+    assert.equal(fixed.$('#total').text(), '35.00');
+    assert.equal(fixed.$('#discount').text(), '45.00');
     console.log('PASS: QR capture, persistence, expiry, replacement, removal, blocked storage, quest changes, stale responses, payment guards, preselection, free bookings and Repeat Hunter isolation.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
