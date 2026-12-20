@@ -10,9 +10,9 @@
  */
 
 // If running from command line, load WordPress
-if (php_sapi_name() === 'cli') {
+if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
     // Adjust path as needed - this assumes script is in plugin folder
-    require_once('../../../wp-config.php');
+    require_once dirname(__DIR__, 3) . '/wp-load.php';
 }
 
 function generate_test_bookings($create_database_entries = true) {
@@ -290,7 +290,7 @@ function generate_cleanup_script($test_bookings) {
 }
 
 // If running from command line, execute the function
-if (php_sapi_name() === 'cli') {
+if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
     echo "🚀 PuzzlePath Test Booking Generator\n";
     echo "=====================================\n\n";
     
