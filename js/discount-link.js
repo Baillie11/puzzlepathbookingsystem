@@ -1,3 +1,19 @@
+// Retain the first value of each marketing tag for this browsing session.
+(function (window) {
+    var storageKey = 'puzzlepath.attribution.v1';
+    var params = new URL(window.location.href).searchParams;
+    var tags = {};
+    try { tags = JSON.parse(window.sessionStorage.getItem(storageKey)) || {}; } catch (ignore) {}
+    if (typeof tags !== 'object' || Array.isArray(tags)) tags = {};
+    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id',
+        'qr_id', 'partner_id', 'ref', 'platform', 'discount'].forEach(function (key) {
+        var value = params.get(key);
+        if (value && value.length <= 150 && !tags[key] && !/^RH-/i.test(value)) tags[key] = value;
+    });
+    window.puzzlepathAttribution = tags;
+    try { window.sessionStorage.setItem(storageKey, JSON.stringify(tags)); } catch (ignore) {}
+})(window);
+
 /* Capture on every public page, including cached home pages. Never trust a URL for pricing. */
 (function (window) {
     'use strict';

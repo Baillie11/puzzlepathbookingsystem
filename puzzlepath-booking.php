@@ -2,11 +2,18 @@
 /**
  * Plugin Name: PuzzlePath Booking
  * Description: A custom booking plugin for PuzzlePath with unified app integration.
- * Version: 2.9.0
+ * Version: 2.9.7
  * Author: Andrew Baillie
  */
 
 defined('ABSPATH') or die('No script kiddies please!');
+
+if (is_admin() || (defined('WP_CLI') && WP_CLI)) {
+    require_once __DIR__ . '/includes/manual-bookings.php';
+}
+require_once __DIR__ . '/includes/booking-notice.php';
+require_once __DIR__ . '/includes/referral-sources.php';
+require_once __DIR__ . '/includes/rezdy-import.php';
 require_once __DIR__ . '/includes/payment-statuses.php';
 require_once __DIR__ . '/includes/booking-email-actions.php';
 require_once __DIR__ . '/includes/booking-email-popup.php';
@@ -49,6 +56,7 @@ function puzzlepath_activate() {
         created_at datetime DEFAULT CURRENT_TIMESTAMP NOT NULL,
         code varchar(50) NOT NULL,
         discount_percent int(3) NOT NULL,
+        discount_amount_cents int unsigned NOT NULL DEFAULT 0,
         max_uses int(11) DEFAULT 0 NOT NULL,
         times_used int(11) DEFAULT 0 NOT NULL,
         expires_at datetime,
@@ -67,6 +75,8 @@ function puzzlepath_activate() {
         customer_name varchar(255) NOT NULL,
         customer_email varchar(255) NOT NULL,
         participant_names text DEFAULT NULL,
+        referral_source varchar(32) DEFAULT NULL,
+        attribution text DEFAULT NULL,
         tickets int(11) NOT NULL,
         total_price float NOT NULL,
         coupon_id mediumint(9),
@@ -274,7 +284,7 @@ function puzzlepath_activate() {
 }
 
 register_activation_hook(__FILE__, 'puzzlepath_activate');
-
+require_once __DIR__ . '/includes/coupon-discounts.php';
 /**
  * Comprehensive audit logging system for booking changes
  */
@@ -370,6 +380,7 @@ class PuzzlePath_Audit_Logger {
      * Log booking creation
      */
     public static function log_booking_created($booking_id, $booking_data, $notes = 'Booking created via website') {
+        puzzlepath_queue_booking_notice($booking_id);
         return self::log_booking_action($booking_id, 'created', null, $booking_data, $notes);
     }
     
@@ -753,8 +764,8 @@ function puzzlepath_register_admin_menus() {
     $puzzle_svg = 'data:image/svg+xml;base64,' . base64_encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor"><path d="M2 2h6v2.5a1.5 1.5 0 003 0V2h6a1 1 0 011 1v6h-2.5a1.5 1.5 0 000 3H18v6a1 1 0 01-1 1h-6v-2.5a1.5 1.5 0 00-3 0V19H2a1 1 0 01-1-1v-6h2.5a1.5 1.5 0 000-3H1V3a1 1 0 011-1z"/></svg>');
     
     add_menu_page('PuzzlePath Bookings', 'PuzzlePath', 'manage_options', 'puzzlepath-booking', 'puzzlepath_quests_page', $puzzle_svg, 20);
+    add_submenu_page('puzzlepath-booking', 'Referral Sources', 'Referral Sources', 'manage_options', 'puzzlepath-sources', 'puzzlepath_source_report');
     add_submenu_page('puzzlepath-booking', 'Bookings', 'Bookings', 'manage_options', 'puzzlepath-bookings', 'puzzlepath_bookings_page');
-    add_submenu_page('puzzlepath-booking','Quest Progress','Quest Progress','manage_options','puzzlepath-quest-progress','puzzlepath_quest_progress_page');
     add_submenu_page('puzzlepath-booking', 'Quests', 'Quests', 'manage_options', 'puzzlepath-quests', 'puzzlepath_quests_page');
     add_submenu_page('puzzlepath-booking', 'Coupons', 'Coupons', 'manage_options', 'puzzlepath-coupons', 'puzzlepath_coupons_page');
     add_submenu_page('puzzlepath-booking', 'Quest Import', 'Quest Import', 'edit_posts', 'puzzlepath-quest-import', 'puzzlepath_quest_import_page');
@@ -767,8 +778,7 @@ function puzzlepath_register_admin_menus() {
     }
     remove_submenu_page('puzzlepath-booking', 'puzzlepath-booking');
 }
-// Register the parent before submenu hooks in the included modules.
-add_action('admin_menu', 'puzzlepath_register_admin_menus', 9);
+add_action('admin_menu', 'puzzlepath_register_admin_menus');
 
 /**
  * Display the Audit Log admin page
@@ -1332,8 +1342,8 @@ function puzzlepath_enqueue_scripts() {
         wp_enqueue_script(
             'puzzlepath-stripe-payment',
             plugin_dir_url(__FILE__) . 'js/stripe-payment.js',
-            array('jquery', 'stripe-js'),
-            '3.0.0', // Added confirmation page redirect with debugging
+            array('jquery', 'stripe-js', 'puzzlepath-discount-link'),
+            filemtime(plugin_dir_path(__FILE__) . 'js/stripe-payment.js'),
             true
         );
 
@@ -1423,6 +1433,7 @@ function puzzlepath_apply_coupon_callback() {
     
     $response = [
         'discount_percent' => $coupon->discount_percent,
+        'discount_amount_cents' => (int) ($coupon->discount_amount_cents ?? 0),
         'code' => $coupon->code
     ];
     
@@ -1483,6 +1494,16 @@ function puzzlepath_booking_form_shortcode($atts) {
                 <input type="email" name="email" id="email" required>
             </div>
             
+            <div class="form-group">
+                <label for="referral_source">Where did you hear about us?</label>
+                <select id="referral_source" name="referral_source">
+                    <option value="">Please select (optional)</option>
+                    <?php foreach (puzzlepath_sources() as $key => $label): ?>
+                        <option value="<?= esc_attr($key) ?>"><?= esc_html($label) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
             <div class="form-group">
                 <label for="tickets">Number of Quests:</label>
                 <input type="number" name="tickets" id="tickets" min="1" max="10" step="1" value="1" aria-describedby="carload-pricing" required>
@@ -2996,9 +3017,7 @@ add_action('admin_post_puzzlepath_save_event', 'puzzlepath_handle_event_save');
 
 
 // Include test bookings admin functionality
-if (!(defined('WP_CLI') && WP_CLI)) {
-    require_once plugin_dir_path(__FILE__) . 'admin-test-bookings.php';
-}
+require_once plugin_dir_path(__FILE__) . 'admin-test-bookings.php';
 
 // ========================= QUEST IMPORT SYSTEM =========================
 
@@ -3449,7 +3468,18 @@ function puzzlepath_coupons_page() {
 
         $id = isset($_POST['coupon_id']) ? intval($_POST['coupon_id']) : 0;
         $code = sanitize_text_field($_POST['code']);
-        $discount_percent = intval($_POST['discount_percent']);
+        $discount_type = $_POST['discount_type'] ?? 'percent';
+        $discount_value = $_POST['discount_value'] ?? $_POST['discount_percent'] ?? '';
+        $discount_percent = 0;
+        $discount_amount_cents = 0;
+        if ($discount_type === 'percent' && is_string($discount_value) && preg_match('/^(?:[1-9][0-9]?|100)$/D', $discount_value)) {
+            $discount_percent = (int) $discount_value;
+        } elseif ($discount_type === 'amount' && is_string($discount_value) && preg_match('/^[0-9]{1,6}(?:\.[0-9]{1,2})?$/D', $discount_value)) {
+            $discount_amount_cents = (int) round((float) $discount_value * 100);
+        }
+        if (!$discount_percent && !$discount_amount_cents) {
+            wp_die('Enter a whole percentage from 1 to 100 or a positive dollar amount with up to two decimal places.', '', ['back_link' => true, 'response' => 400]);
+        }
         $max_uses = intval($_POST['max_uses']);
         $max_uses_per_customer = intval($_POST['max_uses_per_customer']);
         $expires_at = !empty($_POST['expires_at']) ? sanitize_text_field($_POST['expires_at']) : null;
@@ -3457,15 +3487,15 @@ function puzzlepath_coupons_page() {
         $data = [
             'code' => $code,
             'discount_percent' => $discount_percent,
+            'discount_amount_cents' => $discount_amount_cents,
             'max_uses' => $max_uses,
             'max_uses_per_customer' => $max_uses_per_customer,
             'expires_at' => $expires_at,
         ];
 
-        if ($id > 0) {
-            $wpdb->update($table_name, $data, ['id' => $id]);
-        } else {
-            $wpdb->insert($table_name, $data);
+        $saved = $id > 0 ? $wpdb->update($table_name, $data, ['id' => $id]) : $wpdb->insert($table_name, $data);
+        if ($saved === false) {
+            wp_die('The coupon could not be saved. Check that the code is unique and try again.', '', ['back_link' => true, 'response' => 500]);
         }
 
         wp_redirect(admin_url('admin.php?page=puzzlepath-coupons&message=1'));
@@ -3507,8 +3537,19 @@ function puzzlepath_coupons_page() {
                     <td><input type="text" name="code" id="code" value="<?php echo $edit_coupon ? esc_attr($edit_coupon->code) : ''; ?>" class="regular-text" required></td>
                 </tr>
                 <tr>
-                    <th scope="row"><label for="discount_percent">Discount (%)</label></th>
-                    <td><input type="number" name="discount_percent" id="discount_percent" value="<?php echo $edit_coupon ? esc_attr($edit_coupon->discount_percent) : ''; ?>" class="small-text" required></td>
+                    <?php $amount_cents = (int) ($edit_coupon->discount_amount_cents ?? 0); ?>
+                    <th scope="row"><label for="discount_type">Discount type</label></th>
+                    <td><select name="discount_type" id="discount_type">
+                        <option value="percent" <?php selected($amount_cents === 0); ?>>Percentage (%)</option>
+                        <option value="amount" <?php selected($amount_cents > 0); ?>>Fixed amount (AUD)</option>
+                    </select></td>
+                </tr>
+                <tr>
+                    <th scope="row"><label for="discount_value">Discount value</label></th>
+                    <td><input type="number" name="discount_value" id="discount_value" min="0.01" step="0.01"
+                        value="<?php echo esc_attr($amount_cents > 0 ? number_format($amount_cents / 100, 2, '.', '') : ($edit_coupon->discount_percent ?? '')); ?>"
+                        class="small-text" aria-describedby="discount-value-help" required>
+                    <p id="discount-value-help" class="description">Enter a whole percentage or a dollar amount such as 5 or 10.50. A fixed amount comes off the booking total.</p></td>
                 </tr>
                 <tr>
                     <th scope="row"><label for="max_uses">Max Uses (Total)</label></th>
@@ -3547,7 +3588,7 @@ function puzzlepath_coupons_page() {
                 foreach ($coupons as $coupon) {
                     echo '<tr>';
                     echo '<td>' . esc_html($coupon->code) . '</td>';
-                    echo '<td>' . esc_html($coupon->discount_percent) . '%</td>';
+                    echo '<td>' . esc_html(puzzlepath_coupon_discount_label($coupon)) . '</td>';
                     $max_display = $coupon->max_uses > 0 ? esc_html($coupon->max_uses) : '∞';
                     $per_customer_display = isset($coupon->max_uses_per_customer) && $coupon->max_uses_per_customer > 0 ? ' (' . esc_html($coupon->max_uses_per_customer) . ' per customer)' : '';
                     echo '<td>' . esc_html($coupon->times_used) . ' / ' . $max_display . $per_customer_display . '</td>';
@@ -3686,7 +3727,7 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
             if ($coupon_code) {
                 $coupon = $wpdb->get_row($wpdb->prepare("SELECT * FROM wp2s_pp_coupons WHERE code = %s AND (expires_at IS NULL OR expires_at > NOW()) AND (max_uses = 0 OR times_used < max_uses)", $coupon_code));
                 if ($coupon) {
-                    $total_price = $total_price - ($total_price * ($coupon->discount_percent / 100));
+                    $total_price = puzzlepath_coupon_price($event->price, $tickets, $coupon);
                     $coupon_id = $coupon->id;
                 } else {
                     return new WP_Error('invalid_coupon', 'Your voucher is invalid, expired or fully used. Please remove it or enter another code before booking.', array('status' => 400));
@@ -3729,6 +3770,7 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
                     'booking_date' => current_time('mysql')
                 ];
                 
+                $booking_data += puzzlepath_source_fields($params);
                 $wpdb->insert("wp2s_pp_bookings", $booking_data);
                 $booking_id = $wpdb->insert_id;
                 
@@ -3940,6 +3982,7 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
                     'booking_date' => current_time('mysql')
                 ];
                 
+                $booking_data += puzzlepath_source_fields($params);
                 $wpdb->insert("{$wpdb->prefix}pp_bookings", $booking_data);
                 $booking_id = $wpdb->insert_id;
                 
@@ -4686,12 +4729,18 @@ function puzzlepath_bookings_page() {
     ?>
     <div class="wrap">
         <h1>Bookings Management</h1>
+        <?php puzzlepath_render_manual_booking_form($wpdb->get_results(
+            "SELECT id, title, event_date, hunt_code, seats FROM $events_table WHERE seats > 0 ORDER BY title, event_date"
+        )); ?>
         
         <?php if (isset($_GET['message'])): ?>
             <div class="notice notice-success is-dismissible">
                 <p>
                     <?php 
                     switch ($_GET['message']) {
+                        case 'manual_created':
+                            echo 'Manual booking created.';
+                            break;
                         case 'refunded':
                             echo 'Booking refunded successfully.';
                             break;
@@ -5388,7 +5437,7 @@ function puzzlepath_get_booking_details_ajax() {
     $booking_id = intval($_POST['booking_id']);
     
     $booking = $wpdb->get_row($wpdb->prepare(
-        "SELECT b.*, e.title as event_title, e.hunt_code, e.hunt_name, e.event_date, e.location, c.code as coupon_code, c.discount_percent
+        "SELECT b.*, e.title as event_title, e.hunt_code, e.hunt_name, e.event_date, e.location, c.code as coupon_code, c.discount_percent, c.discount_amount_cents
          FROM {$wpdb->prefix}pp_bookings b 
          LEFT JOIN {$wpdb->prefix}pp_events e ON b.event_id = e.id
          LEFT JOIN {$wpdb->prefix}pp_coupons c ON b.coupon_id = c.id
@@ -5403,6 +5452,7 @@ function puzzlepath_get_booking_details_ajax() {
     
     ob_start();
     ?>
+    <?php puzzlepath_source_details($booking); ?>
     <h2>Booking Details #<?php echo $booking->id; ?></h2>
     
     <table class="form-table">
@@ -5452,7 +5502,7 @@ function puzzlepath_get_booking_details_ajax() {
         <?php if ($booking->coupon_code): ?>
         <tr>
             <th>Coupon:</th>
-            <td><?php echo esc_html(function_exists('pp_rh_label') ? pp_rh_label($booking->coupon_code) : $booking->coupon_code); ?> (<?php echo $booking->discount_percent; ?>% off)</td>
+            <td><?php echo esc_html(function_exists('pp_rh_label') ? pp_rh_label($booking->coupon_code) : $booking->coupon_code); ?> (<?php echo esc_attr(puzzlepath_coupon_discount_label($booking)); ?> off)</td>
         </tr>
         <?php endif; ?>
         <tr>
@@ -5512,7 +5562,7 @@ function puzzlepath_get_edit_booking_form_ajax() {
     $booking_id = intval($_POST['booking_id']);
     
     $booking = $wpdb->get_row($wpdb->prepare(
-        "SELECT b.*, e.title as event_title, e.hunt_code, e.hunt_name, e.event_date, e.location, c.code as coupon_code, c.discount_percent
+        "SELECT b.*, e.title as event_title, e.hunt_code, e.hunt_name, e.event_date, e.location, c.code as coupon_code, c.discount_percent, c.discount_amount_cents
          FROM {$wpdb->prefix}pp_bookings b 
          LEFT JOIN {$wpdb->prefix}pp_events e ON b.event_id = e.id
          LEFT JOIN {$wpdb->prefix}pp_coupons c ON b.coupon_id = c.id
@@ -5566,7 +5616,7 @@ function puzzlepath_get_edit_booking_form_ajax() {
             <?php if ($booking->coupon_code): ?>
             <tr>
                 <th>Coupon:</th>
-                <td><input type="text" value="<?php echo esc_attr(function_exists('pp_rh_label') ? pp_rh_label($booking->coupon_code) : $booking->coupon_code); ?> (<?php echo $booking->discount_percent; ?>% off)" class="regular-text" readonly style="background: #f7f7f7;" /></td>
+                <td><input type="text" value="<?php echo esc_attr(function_exists('pp_rh_label') ? pp_rh_label($booking->coupon_code) : $booking->coupon_code); ?> (<?php echo esc_attr(puzzlepath_coupon_discount_label($booking)); ?> off)" class="regular-text" readonly style="background: #f7f7f7;" /></td>
             </tr>
             <?php endif; ?>
             <tr>

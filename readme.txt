@@ -3,7 +3,7 @@ Contributors: Andrew Baillie
 Tags: booking, events, stripe, payments, treasure hunt, escape room, quest, management
 Requires at least: 5.0
 Tested up to: 6.4
-Stable tag: 2.7.5
+Stable tag: 2.9.7
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -55,7 +55,11 @@ PuzzlePath Booking is a powerful, feature-rich booking management plugin designe
 * Progress indicators and visual feedback
 * Automated email confirmations with templates
 
-**🆕 Latest Updates (v2.7.5):**
+**Latest updates (v2.9.7)**
+* Optional booking referral question and separate automatic attribution
+* Referral Sources report with date filters
+
+**Previous updates (v2.7.5)**
 * NEW: Complete booking edit functionality
 * Edit customer details, tickets, and payment status
 * AJAX-powered modal interface for seamless editing
@@ -145,6 +149,12 @@ Yes, export bookings to CSV with all applied filters. Perfect for accounting and
 
 == Changelog ==
 
+= 2.9.7 - 2026-12-20 =
+* Customers can optionally choose one of eight answers to "Where did you hear about us?" during checkout.
+* Booking details show customer answers separately from campaign, QR, partner, platform and Rezdy import data.
+* The Referral Sources report groups customer answers by booking date range and includes paid and complimentary counts, revenue, percentages and unanswered bookings.
+* The upgrade adds two nullable booking columns. Existing records remain unchanged.
+
 = 2.7.5 - 2025-01-06 =
 **✨ NEW FEATURES:**
 * Added complete booking edit functionality
@@ -212,6 +222,9 @@ Yes, export bookings to CSV with all applied filters. Perfect for accounting and
 * Created database view for seamless unified app integration
 
 == Upgrade Notice ==
+
+= 2.9.7 =
+Adds referral tracking and automatically creates two nullable booking columns on initialization. Back up the staging database before upgrading.
 
 = 2.7.5 =
 **NEW FEATURE**: Complete booking edit functionality added. Edit customer details, tickets, and payment status directly from admin. Enhanced UI with AJAX-powered modals.

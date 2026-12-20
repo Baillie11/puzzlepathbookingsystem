@@ -125,6 +125,8 @@ class PuzzlePath_Stripe_Integration {
                 'booking_code' => $booking_code,
             ]);
             $booking_id = $wpdb->insert_id;
+            require_once __DIR__ . '/booking-notice.php';
+            puzzlepath_queue_booking_notice($booking_id);
 
             $payment_intent = \Stripe\PaymentIntent::create([
                 'amount' => $total_price * 100, // Amount in cents

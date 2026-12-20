@@ -12,7 +12,7 @@ function puzzlepath_coupon_qr_assets() {
 add_action('admin_enqueue_scripts', 'puzzlepath_coupon_qr_assets');
 
 function puzzlepath_coupon_qr_control($code) {
-    $url = 'https://www.puzzlepath.com.au/landingpage/?discount=' . rawurlencode($code);
+    $url = 'https://www.puzzlepath.com.au/landingpage/?discount=' . rawurlencode($code) . '&qr_id=' . rawurlencode($code);
     ?>
     <details class="puzzlepath-coupon-qr">
         <summary>Coupon QR code</summary>

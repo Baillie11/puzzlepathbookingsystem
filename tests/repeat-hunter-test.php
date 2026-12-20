@@ -1,6 +1,8 @@
 <?php
-define('ABSPATH',__DIR__);$filters=[];
+define('ABSPATH',__DIR__);require_once __DIR__.'/../includes/coupon-discounts.php';$filters=[];
 function add_action($name,$callback,...$rest){global $actions;$actions[$name][]=$callback;}function add_filter($name,$callback,...$rest){global $filters;$filters[$name]=$callback;}
+require_once __DIR__.'/../includes/referral-sources.php';
+function get_option($key){return $key === 'pp_sources_v1' && ($GLOBALS['schemaReady'] ?? true);}
 function wp_script_is(...$args){return true;}function wp_unslash($v){return $v;}
 function nocache_headers(){}function wp_date($format,$time){return gmdate($format,$time);}function wp_json_encode($v){return json_encode($v);}
 function wp_add_inline_script(...$args){global $inlineScripts;$inlineScripts[]=$args;}

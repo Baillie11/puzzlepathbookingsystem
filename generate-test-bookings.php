@@ -143,6 +143,9 @@ function generate_test_bookings($create_database_entries = true) {
             $result = $wpdb->insert($bookings_table, $db_data);
             
             if ($result !== false) {
+                if (function_exists('puzzlepath_queue_booking_notice')) {
+                    puzzlepath_queue_booking_notice($wpdb->insert_id);
+                }
                 $inserted_count++;
                 echo "   ✅ {$booking['booking_code']} created in database\n";
             } else {

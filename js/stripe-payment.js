@@ -81,6 +81,8 @@ jQuery(document).ready(function($) {
 
         // Collect form data
         var bookingData = {
+            referral_source: $('#referral_source').val() || null,
+            attribution: window.puzzlepathAttribution || {},
             event_id: $('#event_id').val(),
             tickets: $('#tickets').val(),
             name: $('#name').val(),

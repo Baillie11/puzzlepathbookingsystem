@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [2.9.7] - 2026-12-20
+
+### Referral source tracking
+
+* Customers can optionally choose one of eight answers to "Where did you hear about us?" during checkout.
+* Booking details show customer answers separately from campaign, QR, partner, platform and Rezdy import data.
+* The Referral Sources report groups customer answers by booking date range and includes paid and complimentary counts, revenue, percentages and unanswered bookings.
+* The upgrade adds two nullable booking columns. Existing records remain unchanged.
+
 ## [2.9.0] - 2025-11-19
 
 ### 🎉 Major Feature: Tester Registration System
