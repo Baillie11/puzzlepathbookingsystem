@@ -2,7 +2,7 @@
 /**
  * Plugin Name: PuzzlePath Booking
  * Description: A custom booking plugin for PuzzlePath with unified app integration.
- * Version: 2.9.7
+ * Version: 2.9.8
  * Author: Andrew Baillie
  */
 
@@ -3622,6 +3622,7 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
     require_once __DIR__ . '/vendor/autoload.php';
 
     require_once __DIR__ . '/includes/stripe-reconciliation.php';
+    require_once __DIR__ . '/includes/stripe-webhook-settings.php';
     require_once __DIR__ . '/includes/stripe-reconciliation-admin.php';
 
     class PuzzlePath_Stripe_Integration {
@@ -3646,7 +3647,6 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
             register_setting('puzzlepath_stripe_settings', 'puzzlepath_stripe_secret_key');
             register_setting('puzzlepath_stripe_settings', 'puzzlepath_stripe_live_publishable_key');
             register_setting('puzzlepath_stripe_settings', 'puzzlepath_stripe_live_secret_key');
-            register_setting('puzzlepath_stripe_settings', 'puzzlepath_stripe_webhook_secret');
         }
 
         public function register_rest_endpoints() {
@@ -3810,7 +3810,11 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
         public function handle_webhook($request) {
             $payload = $request->get_body();
             $sig_header = $request->get_header('stripe_signature');
-            $endpoint_secret = get_option('puzzlepath_stripe_webhook_secret');
+            $config = puzzlepath_webhook_config();
+            $endpoint_secret = $config['secret'];
+            if (!$endpoint_secret) {
+                return new WP_Error('webhook_unconfigured', 'Webhook unavailable', ['status' => 503]);
+            }
             $event = null;
 
             try {
@@ -3818,7 +3822,17 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
             } catch(\UnexpectedValueException $e) {
                 return new WP_Error('invalid_payload', 'Invalid payload', array('status' => 400));
             } catch(\Stripe\Exception\SignatureVerificationException $e) {
+                puzzlepath_webhook_health('failed');
                 return new WP_Error('invalid_signature', 'Invalid signature', array('status' => 400));
+            }
+
+            if ((bool) $event->livemode !== !$config['test']) {
+                return new WP_Error('wrong_mode', 'Unexpected Stripe mode', ['status' => 400]);
+            }
+            puzzlepath_webhook_health('verified');
+            // Stripe retries retain the original event creation time.
+            if ($config['since'] && (int) $event->created < $config['since']) {
+                return new WP_REST_Response(['status' => 'held_for_manual_review'], 200);
             }
 
             try {
@@ -4425,6 +4439,7 @@ if (file_exists(__DIR__ . '/vendor/autoload.php')) {
                     
                     <?php submit_button('💾 Save Stripe Settings', 'primary', 'submit', false); ?>
                 </form>
+                <?php puzzlepath_webhook_form(); ?>
                 
                 <hr>
                 

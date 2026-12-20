@@ -21,6 +21,8 @@ namespace Stripe {
 }
 namespace {
     require __DIR__ . '/stripe-reconciliation-test.php';
+    function puzzlepath_webhook_config() { return ['secret'=>'fixture','test'=>false,'since'=>0]; }
+    function puzzlepath_webhook_health($state) {}
     function rest_url($path) { return 'https://example.test/wp-json/'.$path; }
     function error_log_for_test($message) {}
     class WP_Error { public $code; public function __construct($code,...$args) { $this->code=$code; } }
@@ -39,6 +41,7 @@ namespace {
         $state=['payment_intent.processing'=>'processing','payment_intent.amount_capturable_updated'=>'requires_capture','payment_intent.requires_action'=>'requires_action','payment_intent.payment_failed'=>'requires_payment_method','payment_intent.canceled'=>'canceled'][$type] ?? 'succeeded';
         \Stripe\PaymentIntent::$record->status=$state;
         \Stripe\Webhook::$event=(object)['type'=>$type,'data'=>(object)['object'=>(object)['id'=>'pi_fixture','payment_intent'=>'pi_fixture']]];
+        \Stripe\Webhook::$event->livemode = true;
         $response=$service->handle_webhook(new Request);
         check($response instanceof WP_REST_Response,'Webhook failed: '.$type);
         $expected=$state==='succeeded'?'paid':Service::booking_status_for_intent($state);
